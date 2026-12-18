@@ -141,48 +141,52 @@ export async function analyze(source: string, revision?: { question: string; ans
   }
 
   const final = await generate({
-    contents,
+    contents: [{ role: "user", parts: [{ text: JSON.stringify({ source, revision, lookups }) }] }],
     systemInstruction,
     generationConfig: { ...generationConfig, responseMimeType: "application/json", responseJsonSchema: structuredSchema },
   });
+  const { records, question } = parseDraft(textFrom(final), source, revision);
+  for (const record of records) {
+    const plot = record.fields.plot;
+    if (!plot) continue;
+    const plotMatch = await verifyLookup(lookups, "find_plot", plot);
+    if (!plotMatch.matches.length) {
+      record.question = "That plot was not found. Can you confirm the plot code?";
+      continue;
+    }
+    if (["payment", "feeDispute", "promise"].includes(record.type)) {
+      await verifyLookup(lookups, "find_dues", plot);
+    }
+    if (["payment", "feeDispute", "promise", "transfer", "possession"].includes(record.type)) {
+      const owners = await verifyLookup(lookups, "find_owner", plot);
+      const owner = owners.matches[0]?.name;
+      if (record.type === "promise" && typeof owner === "string" && record.fields.customer &&
+          owner.toLowerCase() !== record.fields.customer.toLowerCase()) {
+        record.question = "The reported owner differs from the plot record. Can you confirm who made the payment promise?";
+      }
+    }
+  }
+  return { records, question, lookups };
+}
+
+function parseDraft(text: string, source: string, revision?: { answer: string; record?: unknown }) {
   try {
-    const output = decoded.parse(JSON.parse(textFrom(final)));
+    const output = decoded.parse(JSON.parse(text));
     const evidenceSource = revision ? `${source}\n${revision.answer}` : source;
     if (revision?.record && output.records.length > 1) throw new Error("Unexpected revision count");
     const records = output.records.map((item) => {
       if (new Set(item.fields.map(({ key }) => key)).size !== item.fields.length) throw new Error("Duplicate field");
       const record = recordSchema.parse({ ...item, fields: Object.fromEntries(item.fields.map(({ key, value }) => [key, value])) });
       if (!evidenceSource.includes(record.evidence)) throw new Error("Evidence is not present in source");
+      if (record.fields.plot && !evidenceSource.toLowerCase().includes(record.fields.plot.toLowerCase())) {
+        delete record.fields.plot;
+        record.question = "Which plot code applies to this request?";
+      }
       const missing = missingFields(record);
       if (missing.length && !record.question) record.question = `What is the missing ${missing[0]}?`;
       return record;
     });
-    for (const record of records) {
-      const plot = record.fields.plot;
-      if (!plot) continue;
-      if (!evidenceSource.toLowerCase().includes(plot.toLowerCase())) {
-        delete record.fields.plot;
-        record.question = "Which plot code applies to this request?";
-        continue;
-      }
-      const plotMatch = await verifyLookup(lookups, "find_plot", plot);
-      if (!plotMatch.matches.length) {
-        record.question = "That plot was not found. Can you confirm the plot code?";
-        continue;
-      }
-      if (["payment", "feeDispute", "promise"].includes(record.type)) {
-        await verifyLookup(lookups, "find_dues", plot);
-      }
-      if (["payment", "feeDispute", "promise", "transfer", "possession"].includes(record.type)) {
-        const owners = await verifyLookup(lookups, "find_owner", plot);
-        const owner = owners.matches[0]?.name;
-        if (record.type === "promise" && typeof owner === "string" && record.fields.customer &&
-            owner.toLowerCase() !== record.fields.customer.toLowerCase()) {
-          record.question = "The reported owner differs from the plot record. Can you confirm who made the payment promise?";
-        }
-      }
-    }
-    return { records, question: records.length ? null : output.question ?? "Which request should staff record from this message?", lookups };
+    return { records, question: records.length ? null : output.question ?? "Which request should staff record from this message?" };
   } catch {
     throw new ProviderError("The model returned an invalid draft. Check the source text and try again.");
   }

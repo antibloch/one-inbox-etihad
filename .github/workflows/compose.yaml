@@ -1,0 +1,22 @@
+name: Compose smoke test
+
+on: [push]
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      DEMO_PASSWORD: ci-review-only
+      SESSION_SECRET: ci-session-secret-never-use-outside-ci
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build --detach
+      - run: |
+          curl --fail --retry 20 --retry-delay 2 --retry-all-errors http://127.0.0.1:3000/api/health
+          curl --fail --silent http://127.0.0.1:3000/ | grep -q 'Staff sign-in'
+      - if: failure()
+        run: docker compose logs
