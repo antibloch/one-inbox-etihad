@@ -45,3 +45,5 @@ Run `node --env-file=.env --import=tsx server/evaluate.ts` against the running w
 ## Host the demo
 
 Deploy the Dockerfile as one web service with a PostgreSQL database. Set `DATABASE_URL`, `GEMINI_API_KEY`, `DEMO_PASSWORD`, and a fresh `SESSION_SECRET` through the host's secret configuration. The public port is `PORT` or 3000. The browser uses the same origin for the inbox and its proxied service. After deployment, verify `/api/health`, sign in, and repeat a complete intake and confirmation. Share credentials separately when reviewing the demo.
+
+The included `render.yaml` defines a demo service and its database for [Render Blueprint](https://render.com/docs/infrastructure-as-code). Set `DEMO_PASSWORD` and `GEMINI_API_KEY` during deployment. Render generates the session secret and supplies the internal database URL. The default free database is temporary and the free web service may take time to wake. See [Render's free plan limits](https://render.com/docs/free).
