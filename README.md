@@ -2,6 +2,14 @@
 
 A staff inbox for turning copied messages, voice notes and document photos into reviewed records for six property operations departments.
 
+## Demo video
+
+The 4:56 walkthrough shows a message split into two department records, staff approval, a follow-up question, an Urdu voice note, and a read-only Model Context Protocol (MCP) lookup.
+
+https://github.com/user-attachments/assets/0101636e-1095-4ee7-a6f5-c83386a62d6f
+
+[Open the video on GitHub](https://github.com/antibloch/one-inbox-etihad/issues/1).
+
 ## Run locally
 
 1. Copy `.env.example` to `.env`. Add a Gemini API key and set a random session secret. Generate one with `openssl rand -hex 32`. Keep `.env` private.
