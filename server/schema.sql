@@ -16,6 +16,16 @@ CREATE TABLE IF NOT EXISTS records (
   approved_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE records ADD COLUMN IF NOT EXISTS intake_key text;
+WITH legacy AS (
+  SELECT id, encode(sha256(convert_to(source, 'UTF8')), 'hex') || ':' || type || ':' ||
+    row_number() OVER (PARTITION BY source, type ORDER BY approved_at, id) AS key
+  FROM records
+)
+UPDATE records SET intake_key = legacy.key FROM legacy
+WHERE records.id = legacy.id AND records.intake_key IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS records_intake_key ON records (intake_key);
+
 INSERT INTO plots VALUES
   ('A-118','A','5 marla','available'),
   ('A-133','A','5 marla','booked'),

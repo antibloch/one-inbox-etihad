@@ -24,18 +24,29 @@ async function generate(body: GeminiRequest): Promise<Content> {
   if (!key) throw new ProviderError("The Gemini provider is not configured. Set GEMINI_API_KEY.");
   const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
   if (!/^gemini-[a-z0-9.-]+$/.test(model)) throw new ProviderError("Invalid Gemini model configuration.");
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const deadline = AbortSignal.timeout(25000);
+  const request = () => fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify(body),
+    signal: deadline,
+  });
   let response: Response;
   try {
-    response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(25000),
-    });
+    response = await request();
+    if ([502, 503, 504].includes(response.status) && !deadline.aborted) {
+      await response.body?.cancel();
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      response = await request();
+    }
   } catch {
-    throw new ProviderError("The model request timed out or could not connect. Try again.");
+    throw new ProviderError("The model request timed out or could not connect. Your drafts are still available.");
   }
-  if (!response.ok) throw new ProviderError(`The model provider returned HTTP ${response.status}. Try again or check the configuration.`);
+  if ([502, 503, 504].includes(response.status)) {
+    throw new ProviderError("Gemini is temporarily unavailable. Your drafts are still available. Try again shortly.");
+  }
+  if (!response.ok) throw new ProviderError(`The model provider returned HTTP ${response.status}. Check the provider configuration or quota.`);
   const content = (await response.json()).candidates?.[0]?.content;
   if (!Array.isArray(content?.parts)) throw new ProviderError("The model returned no usable result.");
   return content;

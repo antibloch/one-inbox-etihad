@@ -6,8 +6,8 @@ import samples from "../samples/messages.json";
 
 type Role = keyof typeof departments | "intake";
 type Session = { role: Role; token: string };
-type Draft = { id: string; record: InboxRecord; source: string; lookups: LookupResult[] };
-type Analysis = { records: InboxRecord[]; question: string | null; lookups: LookupResult[] };
+type Draft = { id: string; intakeKey: string; record: InboxRecord; source: string; lookups: LookupResult[] };
+type Analysis = { records: InboxRecord[]; keys?: string[]; alreadyConfirmed?: number; question: string | null; lookups: LookupResult[] };
 type Approved = { id: string; department: keyof typeof departments; type: keyof typeof recordTypes; fields: Record<string, string>; approved_at: string };
 const title = (role: Role) => role === "intake" ? "Central intake" : departments[role];
 const fieldLabel = (key: string) => key.replace("Pkr", " (PKR)").replace(/([a-z])([A-Z])/g, "$1 $2");
@@ -49,6 +49,7 @@ export default function Inbox() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [view, setView] = useState<"review" | "approved">("review");
+  const analyzed = useRef(new Set<string>());
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -80,9 +81,18 @@ export default function Inbox() {
   async function analyzeInput(followup?: { question: string; answer: string }) {
     await run("Analyzing message…", async () => {
       const base = source.trim();
+      if (!followup && analyzed.current.has(base)) {
+        setNotice("This message has already been analyzed. Check Review or Confirmed for its records.");
+        return;
+      }
       const result = await api<Analysis>("analyze", session!.token, { source: base, revision: followup });
       const evidenceSource = followup ? `${base}\n${followup.answer}` : base;
-      setDrafts((existing) => [...existing, ...result.records.map((record) => ({ id: crypto.randomUUID(), record, source: evidenceSource, lookups: result.lookups }))]);
+      const incoming = result.records.map((record, index) => ({
+        id: crypto.randomUUID(), intakeKey: result.keys![index], record, source: evidenceSource, lookups: result.lookups,
+      }));
+      setDrafts((existing) => [...existing, ...incoming.filter((draft) => !existing.some((item) => item.intakeKey === draft.intakeKey))]);
+      if (!result.question) analyzed.current.add(evidenceSource);
+      if (result.alreadyConfirmed) setNotice("Previously confirmed records are available in Confirmed.");
       setQuestion(result.question ?? "");
       if (followup) setSource(evidenceSource);
       setAnswer("");
@@ -128,7 +138,7 @@ export default function Inbox() {
 
   async function confirm(draft: Draft) {
     await run("Confirming record…", async () => {
-      await api("records", session!.token, { id: draft.id, source: draft.source, record: draft.record });
+      await api("records", session!.token, { id: draft.id, intakeKey: draft.intakeKey, source: draft.source, record: draft.record });
       setDrafts((items) => items.filter(({ id }) => id !== draft.id));
       setNotice(`Record confirmed in ${departments[recordTypes[draft.record.type].department]}.`);
     });
@@ -139,6 +149,7 @@ export default function Inbox() {
       <div className="frame masthead-inner">
         <a className="brand" href="/" aria-label="One Inbox home"><span className="mark" aria-hidden>↳</span> One Inbox</a>
         {session && <div className="account"><span>{title(session.role)}</span><button className="quiet" disabled={!!busy} onClick={() => {
+          analyzed.current.clear();
           setSession(undefined); setFile(undefined); setSource(""); setDrafts([]); setApproved([]); setQuestion(""); setAnswer(""); setAnswers({}); setNotice(""); setError(""); setView("review");
         }}>Sign out</button></div>}
       </div>

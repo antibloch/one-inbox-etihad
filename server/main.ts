@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Headers,
   HttpException, Module, Post, ServiceUnavailableException, UnauthorizedException,
@@ -102,17 +102,33 @@ class InboxController {
   }
 
   @Post("analyze")
-  analyze(@Headers("authorization") auth: string, @Body() body: unknown) {
+  async analyze(@Headers("authorization") auth: string, @Body() body: unknown) {
     session(auth);
     const { source, revision } = parse(z.object({ source: sourceSchema, revision: revisionSchema.optional() }), body);
-    return inference(() => analyze(source, revision));
+    const result = await inference(() => analyze(source, revision));
+    if (revision?.record) return result;
+
+    const original = revision ? `${source}\n${revision.answer}` : source;
+    const digest = createHash("sha256").update(original).digest("hex");
+    const counts = new Map<string, number>();
+    const candidates = [...result.records].sort((a, b) =>
+      original.indexOf(a.evidence) - original.indexOf(b.evidence)).map((record) => {
+      const number = (counts.get(record.type) ?? 0) + 1;
+      counts.set(record.type, number);
+      return { record, key: `${digest}:${record.type}:${number}` };
+    });
+    const confirmed = await database.query<{ intake_key: string }>("SELECT intake_key FROM records WHERE intake_key = ANY($1::text[])", [candidates.map(({ key }) => key)]);
+    const confirmedKeys = new Set(confirmed.rows.map(({ intake_key }) => intake_key));
+    const pending = candidates.filter(({ key }) => !confirmedKeys.has(key));
+    return { ...result, records: pending.map(({ record }) => record), keys: pending.map(({ key }) => key), alreadyConfirmed: confirmedKeys.size };
   }
 
   @Post("records")
   async approve(@Headers("authorization") auth: string, @Body() body: unknown) {
     const role = session(auth);
-    const { id, source, record } = parse(z.object({
+    const { id, source, record, intakeKey } = parse(z.object({
       id: z.uuid(), source: sourceSchema, record: recordSchema,
+      intakeKey: z.string().regex(/^[a-f0-9]{64}:[A-Za-z]+:[1-6]$/).optional(),
     }).strict(), body);
     const department = recordTypes[record.type].department;
     if (role !== "intake" && role !== department) throw new ForbiddenException("This record belongs to another department.");
@@ -120,13 +136,14 @@ class InboxController {
     if (missing.length || record.question) throw new BadRequestException("Resolve outstanding questions and complete all required fields.");
     if (!source.includes(record.evidence)) throw new BadRequestException("Evidence must appear in the source text.");
 
-    const args = [id, department, record.type, JSON.stringify(record.fields), source, record.evidence, role];
-    const inserted = await database.query(`INSERT INTO records (id, department, type, fields, source, evidence, approved_by)
-      VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING RETURNING id, approved_at`, args);
+    const key = intakeKey ?? `${createHash("sha256").update(source).digest("hex")}:${record.type}:1`;
+    const args = [id, department, record.type, JSON.stringify(record.fields), source, record.evidence, role, key];
+    const inserted = await database.query(`INSERT INTO records (id, department, type, fields, source, evidence, approved_by, intake_key)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id, approved_at`, args);
     if (inserted.rows[0]) return inserted.rows[0];
-    const existing = await database.query(`SELECT id, approved_at FROM records WHERE id = $1 AND department = $2
+    const existing = await database.query(`SELECT id, approved_at FROM records WHERE (id = $1 OR intake_key = $8) AND department = $2
       AND type = $3 AND fields = $4::jsonb AND source = $5 AND evidence = $6 AND approved_by = $7`, args);
-    if (!existing.rows[0]) throw new ConflictException("That record identifier has already been confirmed.");
+    if (!existing.rows[0]) throw new ConflictException("This record already has a confirmation. Open Confirmed to see the saved version.");
     return existing.rows[0];
   }
 
